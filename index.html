@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>Signaux 5 s</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  :root {
+    --bg: var(--tg-theme-bg-color, #111);
+    --fg: var(--tg-theme-text-color, #eee);
+    --muted: var(--tg-theme-hint-color, #888);
+    --card: var(--tg-theme-secondary-bg-color, #1c1c1e);
+    --btn: var(--tg-theme-button-color, #3a7bfd);
+    --btn-fg: var(--tg-theme-button-text-color, #fff);
+    --up: #1fbf75; --down: #e5484d;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 16px; background: var(--bg); color: var(--fg);
+         font: 16px/1.4 -apple-system, system-ui, sans-serif; }
+  .card { background: var(--card); border-radius: 14px; padding: 14px; margin-bottom: 12px; }
+  label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 4px; }
+  select, input { width: 100%; padding: 10px; border-radius: 10px; border: 0;
+                  background: var(--bg); color: var(--fg); font-size: 16px; }
+  .row { display: flex; gap: 10px; }
+  .row > div { flex: 1; }
+  button { width: 100%; padding: 14px; border: 0; border-radius: 12px; font-size: 17px;
+           font-weight: 600; background: var(--btn); color: var(--btn-fg); }
+  button:disabled { opacity: .5; }
+  #signal { text-align: center; font-size: 34px; font-weight: 800; margin: 6px 0; }
+  #detail, #countdown { text-align: center; color: var(--muted); font-size: 14px; }
+  .up { color: var(--up); } .down { color: var(--down); }
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; text-align: center; }
+  .stats b { display: block; font-size: 20px; }
+  .stats span { font-size: 12px; color: var(--muted); }
+  #history { font-size: 13px; max-height: 180px; overflow-y: auto; }
+  #history div { display: flex; justify-content: space-between; padding: 3px 0;
+                 border-bottom: 1px solid rgba(127,127,127,.15); }
+  .note { font-size: 12px; color: var(--muted); }
+  a.link { color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+
+<div class="card">
+  <div class="row">
+    <div>
+      <label>Actif</label>
+      <select id="symbol">
+        <option value="BTCUSDT">BTC/USDT</option>
+        <option value="ETHUSDT">ETH/USDT</option>
+        <option value="SOLUSDT">SOL/USDT</option>
+        <option value="BNBUSDT">BNB/USDT</option>
+        <option value="XRPUSDT">XRP/USDT</option>
+        <option value="EURUSDT">EUR/USDT</option>
+      </select>
+    </div>
+    <div>
+      <label>Paiement (%)</label>
+      <input id="payout" type="number" value="92" min="1" max="100">
+    </div>
+  </div>
+</div>
+
+<div class="card">
+  <div id="signal">—</div>
+  <div id="detail">Appuie sur le bouton pour calculer un signal.</div>
+  <div id="countdown"></div>
+</div>
+
+<button id="go">Obtenir un signal (5 s)</button>
+
+<div class="card" style="margin-top:12px">
+  <div class="stats">
+    <div><b id="sTotal">0</b><span>Signaux</span></div>
+    <div><b id="sRate">–</b><span>Réussite</span></div>
+    <div><b id="sPnl">0</b><span>Résultat (mises)</span></div>
+  </div>
+  <p class="note" id="breakeven"></p>
+  <div id="history"></div>
+  <a href="#" class="link" id="reset">Réinitialiser les statistiques</a>
+</div>
+
+<p class="note">
+  Les signaux sont calculés à partir de bougies d'une seconde de Binance (RSI 7 et
+  moyennes mobiles 5/20). Le résultat de chaque signal est vérifié 5 secondes plus tard
+  sur le prix réel. Sur 5 secondes, aucun indicateur ne garantit de gain :
+  fie-toi au taux de réussite mesuré ci-dessus, pas à une promesse.
+</p>
+
+<script>
+const tg = window.Telegram && window.Telegram.WebApp;
+if (tg) { tg.ready(); tg.expand(); }
+
+const API = "https://api.binance.com/api/v3";
+const DURATION = 5;               // secondes
+const $ = (id) => document.getElementById(id);
+const STORE = "signals5s_history";
+
+// ---------- Indicateurs ----------
+function ema(values, period) {
+  const k = 2 / (period + 1);
+  let e = values[0];
+  for (let i = 1; i < values.length; i++) e = values[i] * k + e * (1 - k);
+  return e;
+}
+function rsi(values, period) {
+  let gain = 0, loss = 0;
+  for (let i = 1; i <= period; i++) {
+    const d = values[i] - values[i - 1];
+    if (d >= 0) gain += d; else loss -= d;
+  }
+  gain /= period; loss /= period;
+  for (let i = period + 1; i < values.length; i++) {
+    const d = values[i] - values[i - 1];
+    gain = (gain * (period - 1) + Math.max(d, 0)) / period;
+    loss = (loss * (period - 1) + Math.max(-d, 0)) / period;
+  }
+  if (loss === 0) return 100;
+  return 100 - 100 / (1 + gain / loss);
+}
+
+// Règle : tendance courte (EMA5 vs EMA20) + RSI pas en zone extrême.
+// RSI extrême => on parie sur un retour (contre-tendance).
+function decide(closes) {
+  const r = rsi(closes, 7);
+  const e5 = ema(closes.slice(-40), 5);
+  const e20 = ema(closes.slice(-40), 20);
+  let dir;
+  if (r >= 80) dir = "BAISSE";
+  else if (r <= 20) dir = "HAUSSE";
+  else dir = e5 >= e20 ? "HAUSSE" : "BAISSE";
+  return { dir, rsi: r, e5, e20 };
+}
+
+// ---------- Données ----------
+async function getCloses(symbol) {
+  const res = await fetch(`${API}/klines?symbol=${symbol}&interval=1s&limit=100`);
+  if (!res.ok) throw new Error("Binance " + res.status);
+  return (await res.json()).map((k) => parseFloat(k[4]));
+}
+async function getPrice(symbol) {
+  const res = await fetch(`${API}/ticker/price?symbol=${symbol}`);
+  if (!res.ok) throw new Error("Binance " + res.status);
+  return parseFloat((await res.json()).price);
+}
+
+// ---------- Statistiques ----------
+function loadHistory() {
+  try { return JSON.parse(localStorage.getItem(STORE)) || []; } catch { return []; }
+}
+function saveHistory(h) { localStorage.setItem(STORE, JSON.stringify(h.slice(-500))); }
+
+function render() {
+  const h = loadHistory();
+  const payout = parseFloat($("payout").value) / 100;
+  const decided = h.filter((x) => x.result !== "EGAL");
+  const wins = decided.filter((x) => x.result === "GAGNÉ").length;
+  const pnl = wins * payout - (decided.length - wins);
+  $("sTotal").textContent = h.length;
+  $("sRate").textContent = decided.length ? (100 * wins / decided.length).toFixed(1) + " %" : "–";
+  $("sPnl").textContent = (pnl >= 0 ? "+" : "") + pnl.toFixed(2);
+  $("sPnl").className = pnl >= 0 ? "up" : "down";
+  $("breakeven").textContent =
+    `Avec un paiement de ${(payout * 100).toFixed(0)} %, il faut plus de ` +
+    `${(100 / (1 + payout)).toFixed(1)} % de réussite pour ne pas perdre d'argent.`;
+  $("history").innerHTML = h.slice().reverse().slice(0, 50).map((x) =>
+    `<div><span>${new Date(x.t).toLocaleTimeString()} · ${x.symbol}</span>` +
+    `<span class="${x.dir === "HAUSSE" ? "up" : "down"}">${x.dir}</span>` +
+    `<span>${x.result}</span></div>`).join("");
+}
+
+// ---------- Signal ----------
+async function runSignal() {
+  const symbol = $("symbol").value;
+  $("go").disabled = true;
+  $("countdown").textContent = "";
+  try {
+    const closes = await getCloses(symbol);
+    const s = decide(closes);
+    const entry = await getPrice(symbol);
+    $("signal").textContent = s.dir === "HAUSSE" ? "▲ HAUSSE" : "▼ BAISSE";
+    $("signal").className = s.dir === "HAUSSE" ? "up" : "down";
+    $("detail").textContent =
+      `${symbol} · entrée ${entry} · RSI ${s.rsi.toFixed(1)} · EMA5 ${s.e5 >= s.e20 ? ">" : "<"} EMA20`;
+    if (tg) tg.HapticFeedback.impactOccurred("medium");
+
+    for (let i = DURATION; i > 0; i--) {
+      $("countdown").textContent = `Vérification dans ${i} s…`;
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+    const exit = await getPrice(symbol);
+    let result = "EGAL";
+    if (exit !== entry) {
+      const wentUp = exit > entry;
+      result = (wentUp === (s.dir === "HAUSSE")) ? "GAGNÉ" : "PERDU";
+    }
+    $("countdown").textContent = `Sortie ${exit} → ${result}`;
+    if (tg) tg.HapticFeedback.notificationOccurred(result === "GAGNÉ" ? "success" : "error");
+
+    const h = loadHistory();
+    h.push({ t: Date.now(), symbol, dir: s.dir, entry, exit, result });
+    saveHistory(h);
+    render();
+  } catch (e) {
+    $("signal").textContent = "—";
+    $("signal").className = "";
+    $("detail").textContent = "Erreur de connexion aux prix : " + e.message;
+  } finally {
+    $("go").disabled = false;
+  }
+}
+
+$("go").addEventListener("click", runSignal);
+$("payout").addEventListener("input", render);
+$("reset").addEventListener("click", (e) => {
+  e.preventDefault();
+  if (confirm("Effacer toutes les statistiques ?")) { saveHistory([]); render(); }
+});
+render();
+</script>
+</body>
+</html>
