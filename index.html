@@ -332,7 +332,6 @@ nav .mid span{position:absolute;bottom:-20px;color:var(--gold1)}
 //  Configuration des marchés
 // =====================================================================
 // src "binance" : prix à la seconde, gratuit, sans clé.
-// src "td"      : Twelve Data, prix à la minute, clé gratuite nécessaire.
 const MARKETS = [
   { cat: "Crypto", src: "binance", list: [
     ["BTC/USD","BTCUSDT","Bitcoin"],["ETH/USD","ETHUSDT","Ethereum"],["SOL/USD","SOLUSDT","Solana"],
@@ -346,7 +345,7 @@ for (const m of MARKETS) for (const a of m.list) {
   const [name, sym = a[0], label = a[0]] = a;
   ASSETS[name] = { name, sym, label, src: m.src, cat: m.cat };
 }
-const DURATIONS = { binance: [5, 15, 30, 60], td: [5, 30, 60, 300] };
+const DURATIONS = { binance: [5, 15, 30, 60] };
 const fmtDur = (s) => s < 60 ? s + " s" : (s / 60) + " min";
 
 // =====================================================================
@@ -371,7 +370,6 @@ const fmtPrice = (p) => p >= 1000 ? p.toLocaleString("fr-FR", { maximumFractionD
 //  Sources de prix
 // =====================================================================
 const BIN = "https://api.binance.com/api/v3";
-const TD = "https://api.twelvedata.com";
 async function getJSON(url) {
   const r = await fetch(url);
   const j = await r.json().catch(() => ({}));
@@ -380,16 +378,12 @@ async function getJSON(url) {
 }
 async function getCloses(a) {
   if (a.src === "binance") return (await getJSON(`${BIN}/klines?symbol=${a.sym}&interval=1s&limit=100`)).map((k) => +k[4]);
-  needKey();
-  const j = await getJSON(`${TD}/time_series?symbol=${encodeURIComponent(a.sym)}&interval=1min&outputsize=60&apikey=${S.key}`);
-  return j.values.map((v) => +v.close).reverse();
+  throw new Error("Actif non pris en charge");
 }
 async function getPrice(a) {
   if (a.src === "binance") return +(await getJSON(`${BIN}/ticker/price?symbol=${a.sym}`)).price;
-  needKey();
-  return +(await getJSON(`${TD}/price?symbol=${encodeURIComponent(a.sym)}&apikey=${S.key}`)).price;
+  throw new Error("Actif non pris en charge");
 }
-function needKey() { if (!S.key) throw new Error("Clé Twelve Data manquante (onglet Compte)"); }
 
 // =====================================================================
 //  Indicateurs et règle de signal
@@ -462,14 +456,13 @@ function setAsset(name) {
   if (!durs.includes(S.dur)) S.dur = durs[0];
   $("sDur").innerHTML = durs.map((d) => `<button data-d="${d}" class="${d === S.dur ? "on" : ""}">${fmtDur(d)}</button>`).join("");
   $("sDur").querySelectorAll("button").forEach((b) => b.onclick = () => { S.dur = +b.dataset.d; save("pb_settings", S); setAsset(S.asset); haptic(); });
-  $("sigSub").textContent = a.src === "td" && !S.key ? "Clé API requise (Compte)" : a.label;
+  $("sigSub").textContent = a.label;
   previewChart();
 }
 $("sAsset").onchange = (e) => setAsset(e.target.value);
 
 async function previewChart() {
   const a = ASSETS[S.asset];
-  if (a.src === "td" && !S.key) { drawLine($("spark"), null, { empty: "Ajoute ta clé Twelve Data dans Compte" }); return; }
   try { drawLine($("spark"), await getCloses(a)); } catch (e) { drawLine($("spark"), null, { empty: "Prix indisponibles : " + e.message }); }
 }
 
@@ -632,7 +625,6 @@ function renderMarkets() {
     const items = m.list.map((a) => ASSETS[a[0]]).filter((a) => !q || (a.name + " " + a.label).toLowerCase().includes(q));
     if (!items.length) return "";
     const badge = m.src === "binance" ? '<span class="badge ok">Direct · 5 s</span>'
-      : m.src === "td" ? (S.key ? '<span class="badge ok">5 s – 5 min</span>' : '<span class="badge">Clé requise</span>')
       : '<span class="badge no">Non analysable</span>';
     return `<div class="cat"><h3>${m.cat}</h3>${badge}</div>` + items.map((a) => {
       const pr = prices[a.sym], off = a.src === "otc";
