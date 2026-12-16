@@ -148,7 +148,7 @@ nav .mid span{position:absolute;bottom:-20px;color:var(--gold1)}
   <div class="card hero glow" data-go="signal">
     <span class="tag">⚡ SIGNAL</span>
     <h2 class="goldtxt">HAUSSE<br>OU BAISSE</h2>
-    <div class="muted" style="margin-top:8px">Analyse en direct · crypto 5 s · forex 1 min</div>
+    <div class="muted" style="margin-top:8px">Analyse en direct · de 5 s à 5 min · tous marchés</div>
     <svg class="bolt" viewBox="0 0 24 24" fill="#f7dc8c"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8z"/></svg>
   </div>
 
@@ -181,6 +181,7 @@ nav .mid span{position:absolute;bottom:-20px;color:var(--gold1)}
     <div style="height:10px"></div>
     <div class="label">Durée</div>
     <div class="seg" id="sDur"></div>
+    <p class="note" id="sDurNote" style="margin:8px 0 0;display:none">Pour ce marché, l'analyse utilise des bougies d'une minute (pas de prix à la seconde gratuit). Le résultat est bien vérifié sur le prix réel après 5 s.</p>
   </div>
 
   <button class="btn" id="sGo" style="margin-bottom:14px">Obtenir un signal</button>
@@ -367,7 +368,7 @@ for (const m of MARKETS) for (const a of m.list) {
   const [name, sym = a[0], label = a[0]] = a;
   ASSETS[name] = { name, sym, label, src: m.src, cat: m.cat };
 }
-const DURATIONS = { binance: [5, 15, 30, 60], td: [60, 180, 300] };
+const DURATIONS = { binance: [5, 15, 30, 60], td: [5, 30, 60, 300] };
 const fmtDur = (s) => s < 60 ? s + " s" : (s / 60) + " min";
 
 // =====================================================================
@@ -483,6 +484,7 @@ function setAsset(name) {
   if (!durs.includes(S.dur)) S.dur = durs[0];
   $("sDur").innerHTML = durs.map((d) => `<button data-d="${d}" class="${d === S.dur ? "on" : ""}">${fmtDur(d)}</button>`).join("");
   $("sDur").querySelectorAll("button").forEach((b) => b.onclick = () => { S.dur = +b.dataset.d; save("pb_settings", S); setAsset(S.asset); haptic(); });
+  $("sDurNote").style.display = a.src === "td" && S.dur < 60 ? "block" : "none";
   $("sigSub").textContent = a.src === "td" && !S.key ? "Clé API requise (Compte)" : a.label;
   previewChart();
 }
@@ -653,7 +655,7 @@ function renderMarkets() {
     const items = m.list.map((a) => ASSETS[a[0]]).filter((a) => !q || (a.name + " " + a.label).toLowerCase().includes(q));
     if (!items.length) return "";
     const badge = m.src === "binance" ? '<span class="badge ok">Direct · 5 s</span>'
-      : m.src === "td" ? (S.key ? '<span class="badge ok">1 min</span>' : '<span class="badge">Clé requise</span>')
+      : m.src === "td" ? (S.key ? '<span class="badge ok">5 s – 5 min</span>' : '<span class="badge">Clé requise</span>')
       : '<span class="badge no">Non analysable</span>';
     return `<div class="cat"><h3>${m.cat}</h3>${badge}</div>` + items.map((a) => {
       const pr = prices[a.sym], off = a.src === "otc";
