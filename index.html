@@ -148,7 +148,7 @@ nav .mid span{position:absolute;bottom:-20px;color:var(--gold1)}
   <div class="card hero glow" data-go="signal">
     <span class="tag">⚡ SIGNAL</span>
     <h2 class="goldtxt">HAUSSE<br>OU BAISSE</h2>
-    <div class="muted" style="margin-top:8px">Analyse en direct · de 5 s à 5 min · tous marchés</div>
+    <div class="muted" style="margin-top:8px">Analyse en direct à la seconde · 14 cryptos</div>
     <svg class="bolt" viewBox="0 0 24 24" fill="#f7dc8c"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8z"/></svg>
   </div>
 
@@ -181,7 +181,6 @@ nav .mid span{position:absolute;bottom:-20px;color:var(--gold1)}
     <div style="height:10px"></div>
     <div class="label">Durée</div>
     <div class="seg" id="sDur"></div>
-    <p class="note" id="sDurNote" style="margin:8px 0 0;display:none">Pour ce marché, l'analyse utilise des bougies d'une minute (pas de prix à la seconde gratuit). Le résultat est bien vérifié sur le prix réel après 5 s.</p>
   </div>
 
   <button class="btn" id="sGo" style="margin-bottom:14px">Obtenir un signal</button>
@@ -234,9 +233,9 @@ nav .mid span{position:absolute;bottom:-20px;color:var(--gold1)}
 
 <!-- ================= MARCHÉS ================= -->
 <section class="page" id="p-markets">
-  <input class="search" id="mSearch" placeholder="🔍  Rechercher un actif (BTC, EUR/USD, Gold…)">
+  <input class="search" id="mSearch" placeholder="🔍  Rechercher une crypto (BTC, ETH, SOL…)">
   <div id="mList"></div>
-  <p class="note">Les actifs <b>OTC</b> de Pocket Option ont des prix générés par la plateforme elle-même : ils ne sont publiés nulle part et ne peuvent donc pas être analysés.</p>
+  <p class="note">Sur Pocket Option, choisis la même crypto <b>sans « OTC »</b> : les versions OTC ont des prix fixés par la plateforme, différents du vrai marché.</p>
 </section>
 
 <!-- ================= COMPTA ================= -->
@@ -309,13 +308,6 @@ nav .mid span{position:absolute;bottom:-20px;color:var(--gold1)}
     <input id="stStake" type="number" inputmode="decimal" min="0" step="0.5">
   </div>
 
-  <div class="card">
-    <div class="label">Forex, or, actions, indices</div>
-    <input id="stKey" placeholder="Clé API Twelve Data (gratuite)" autocomplete="off">
-    <p class="note">Les cryptos fonctionnent sans clé. Pour les autres marchés, crée une clé gratuite sur
-      <a href="#" id="tdLink">twelvedata.com</a> (« Get free API key ») et colle-la ici.
-      Version gratuite : 8 requêtes par minute, prix à la minute. Elle reste enregistrée seulement sur ton téléphone.</p>
-  </div>
 
   <button class="btn" id="stSave">Enregistrer</button>
   <div style="height:12px"></div>
@@ -348,20 +340,6 @@ const MARKETS = [
     ["ADA/USD","ADAUSDT","Cardano"],["LTC/USD","LTCUSDT","Litecoin"],["DOT/USD","DOTUSDT","Polkadot"],
     ["AVAX/USD","AVAXUSDT","Avalanche"],["LINK/USD","LINKUSDT","Chainlink"],["TRX/USD","TRXUSDT","Tron"],
     ["TON/USD","TONUSDT","Toncoin"],["BCH/USD","BCHUSDT","Bitcoin Cash"]]},
-  { cat: "Forex", src: "td", list: [
-    ["EUR/USD"],["GBP/USD"],["USD/JPY"],["AUD/USD"],["USD/CAD"],["USD/CHF"],["NZD/USD"],
-    ["EUR/GBP"],["EUR/JPY"],["GBP/JPY"],["AUD/JPY"],["EUR/CHF"],["CAD/JPY"],["CHF/JPY"],
-    ["AUD/CAD"],["GBP/CHF"],["EUR/AUD"],["USD/MXN"]]},
-  { cat: "Matières premières", src: "td", list: [
-    ["XAU/USD","XAU/USD","Or"],["XAG/USD","XAG/USD","Argent"]]},
-  { cat: "Actions (heures de bourse US)", src: "td", list: [
-    ["AAPL","AAPL","Apple"],["MSFT","MSFT","Microsoft"],["TSLA","TSLA","Tesla"],["AMZN","AMZN","Amazon"],
-    ["META","META","Meta"],["NFLX","NFLX","Netflix"],["GOOGL","GOOGL","Google"],["NVDA","NVDA","Nvidia"],
-    ["AMD","AMD","AMD"],["INTC","INTC","Intel"],["BA","BA","Boeing"],["MCD","MCD","McDonald's"]]},
-  { cat: "Indices (via ETF équivalent)", src: "td", list: [
-    ["SP500","SPY","S&P 500 (SPY)"],["NASDAQ","QQQ","Nasdaq 100 (QQQ)"],["DJI30","DIA","Dow Jones (DIA)"]]},
-  { cat: "OTC", src: "otc", list: [
-    ["EUR/USD OTC"],["GBP/USD OTC"],["BTC/USD OTC"],["Apple OTC"],["Gold OTC"]]},
 ];
 const ASSETS = {};
 for (const m of MARKETS) for (const a of m.list) {
@@ -484,7 +462,6 @@ function setAsset(name) {
   if (!durs.includes(S.dur)) S.dur = durs[0];
   $("sDur").innerHTML = durs.map((d) => `<button data-d="${d}" class="${d === S.dur ? "on" : ""}">${fmtDur(d)}</button>`).join("");
   $("sDur").querySelectorAll("button").forEach((b) => b.onclick = () => { S.dur = +b.dataset.d; save("pb_settings", S); setAsset(S.asset); haptic(); });
-  $("sDurNote").style.display = a.src === "td" && S.dur < 60 ? "block" : "none";
   $("sigSub").textContent = a.src === "td" && !S.key ? "Clé API requise (Compte)" : a.label;
   previewChart();
 }
@@ -675,16 +652,15 @@ $("mSearch").oninput = renderMarkets;
 //  Réglages
 // =====================================================================
 function fillSettings() {
-  $("stCap").value = S.capital; $("stCur").value = S.cur; $("stPay").value = S.payout; $("stStake").value = S.stake; $("stKey").value = S.key;
+  $("stCap").value = S.capital; $("stCur").value = S.cur; $("stPay").value = S.payout; $("stStake").value = S.stake;
   $("tPayout").placeholder = "Paiement " + S.payout + " %"; $("tStake").placeholder = "Mise (" + S.cur + ")";
   $("logStake").placeholder = "Mise (" + S.stake + ")"; $("logCur").textContent = S.cur;
 }
 $("stSave").onclick = () => {
   S.capital = +$("stCap").value || 0; S.cur = $("stCur").value; S.payout = Math.min(100, Math.max(1, +$("stPay").value || 92));
-  S.stake = +$("stStake").value || 1; S.key = $("stKey").value.trim();
+  S.stake = +$("stStake").value || 1;
   save("pb_settings", S); fillSettings(); setAsset(S.asset); renderAll(); toast("Réglages enregistrés"); haptic("ok");
 };
-$("tdLink").onclick = (e) => { e.preventDefault(); const u = "https://twelvedata.com/pricing"; tg && tg.openLink ? tg.openLink(u) : window.open(u); };
 $("stResetSig").onclick = () => { if (confirm("Effacer les statistiques des signaux ?")) { SIGS = []; save("pb_signals", SIGS); renderAll(); toast("Statistiques effacées"); } };
 $("stResetAll").onclick = () => { if (confirm("Effacer TOUS tes trades ? Cette action est définitive.")) { TRADES = []; save("pb_trades", TRADES); renderAll(); toast("Comptabilité effacée"); } };
 
