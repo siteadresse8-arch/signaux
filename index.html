@@ -63,6 +63,9 @@ select{background-image:linear-gradient(45deg,transparent 50%,var(--gold2) 50%),
 .btn.ghost{background:transparent;color:var(--gold1);border:1px solid var(--line);box-shadow:none}
 .btn.win{background:linear-gradient(135deg,#46e59f,#1a9c62);color:#04140c;box-shadow:none}
 .btn.loss{background:linear-gradient(135deg,#ff7b7f,#c2343a);color:#1a0405;box-shadow:none}
+.btn.draw{background:#2a2620;color:var(--fg);border:1px solid var(--line);box-shadow:none}
+.row3 .btn{font-size:15px;padding:15px 4px}
+.btn.hint{outline:2px solid var(--gold1);outline-offset:3px}
 .seg{display:flex;background:#0e0d0c;border:1px solid var(--line);border-radius:14px;padding:4px;gap:4px}
 .seg button{flex:1;border:0;background:transparent;color:var(--muted);padding:9px 4px;border-radius:10px;font-weight:700;font-size:14px}
 .seg button.on{background:var(--gold);color:#1a1408}
@@ -213,11 +216,12 @@ nav .mid span{position:absolute;bottom:-20px;color:var(--gold1)}
       <input id="logStake" type="number" inputmode="decimal" min="0" step="0.5" placeholder="Mise">
       <div style="flex:0 0 auto" class="muted" id="logCur">€</div>
     </div>
-    <div class="row" style="margin-top:10px">
+    <div class="row row3" style="margin-top:10px">
       <button class="btn win" data-log="win">✓ Gagné</button>
+      <button class="btn draw" data-log="draw">= Inchangé</button>
       <button class="btn loss" data-log="loss">✕ Perdu</button>
     </div>
-    <p class="note" style="margin:10px 0 0">Indique le résultat réel affiché par Pocket Option : il peut différer de la vérification automatique.</p>
+    <p class="note" style="margin:10px 0 0">Le bouton entouré correspond à la vérification automatique. Appuie sur le résultat réel affiché par Pocket Option. « Inchangé » = mise remboursée.</p>
   </div>
 
   <div class="card">
@@ -255,10 +259,13 @@ nav .mid span{position:absolute;bottom:-20px;color:var(--gold1)}
       <div class="stat"><b id="cN">0</b><span>Trades</span></div>
       <div class="stat"><b id="cW" class="up">0</b><span>Gagnés</span></div>
       <div class="stat"><b id="cL" class="down">0</b><span>Perdus</span></div>
+      <div class="stat"><b id="cD">0</b><span>Inchangés</span></div>
       <div class="stat"><b id="cStreak">–</b><span>Série actuelle</span></div>
       <div class="stat"><b id="cBestS">0</b><span>Meilleure série</span></div>
       <div class="stat"><b id="cWorstS">0</b><span>Pire série</span></div>
       <div class="stat"><b id="cAvg">0</b><span>Mise moyenne</span></div>
+      <div class="stat"><b id="cStaked">0</b><span>Total misé</span></div>
+      <div class="stat"><b id="cRoi">–</b><span>Rentabilité</span></div>
     </div>
   </div>
 
@@ -272,8 +279,9 @@ nav .mid span{position:absolute;bottom:-20px;color:var(--gold1)}
       <input id="tStake" type="number" inputmode="decimal" min="0" step="0.5" placeholder="Mise">
       <input id="tPayout" type="number" inputmode="numeric" min="1" max="100" placeholder="Paiement %">
     </div>
-    <div class="row" style="margin-top:10px">
+    <div class="row row3" style="margin-top:10px">
       <button class="btn win" data-add="win">✓ Gagné</button>
+      <button class="btn draw" data-add="draw">= Inchangé</button>
       <button class="btn loss" data-add="loss">✕ Perdu</button>
     </div>
   </div>
@@ -473,7 +481,8 @@ const ARC = 590.6;
 let lastSignal = null;
 $("sGo").onclick = async () => {
   const a = ASSETS[S.asset], dur = S.dur;
-  $("sGo").disabled = true; $("sigResult").textContent = ""; $("logBox").style.display = "none";
+  $("sGo").disabled = true; $("sigResult").textContent = "";
+  document.querySelectorAll("[data-log]").forEach((x) => x.classList.remove("hint")); $("logBox").style.display = "none";
   $("sigDir").textContent = "ANALYSE…"; $("sigDir").className = ""; $("sigArrow").textContent = "◆"; $("sigArrow").className = "goldtxt";
   try {
     const closes = await getCloses(a);
@@ -504,6 +513,8 @@ $("sGo").onclick = async () => {
     $("sigSub").textContent = `Sortie ${fmtPrice(exit)}`;
     $("sigResult").innerHTML = res === "GAGNÉ" ? '<span class="up">✓ Signal correct</span>' : res === "PERDU" ? '<span class="down">✕ Signal faux</span>' : '<span class="muted">= Prix inchangé</span>';
     haptic(res === "GAGNÉ" ? "ok" : "err");
+    const hint = res === "GAGNÉ" ? "win" : res === "PERDU" ? "loss" : "draw";
+    document.querySelectorAll("[data-log]").forEach((x) => x.classList.toggle("hint", x.dataset.log === hint));
     SIGS.push({ t: Date.now(), asset: a.name, dir: s.dir, entry, exit, res }); SIGS = SIGS.slice(-1000); save("pb_signals", SIGS);
   } catch (e) {
     $("sigDir").textContent = "ERREUR"; $("sigArrow").textContent = "!"; $("sigSub").textContent = e.message;
@@ -524,12 +535,12 @@ document.querySelectorAll("[data-log]").forEach((b) => b.onclick = () => {
 // =====================================================================
 function addTrade(asset, dir, stake, payout, result, source) {
   if (!(stake > 0)) { toast("Indique une mise"); return; }
-  const profit = result === "win" ? stake * payout / 100 : -stake;
+  const profit = result === "win" ? stake * payout / 100 : result === "draw" ? 0 : -stake;
   TRADES.push({ id: Date.now() + Math.random(), t: Date.now(), asset, dir, stake, payout, result, profit, source });
   save("pb_trades", TRADES);
   S.stake = stake; save("pb_settings", S);
-  haptic(result === "win" ? "ok" : "err");
-  toast(result === "win" ? `Gagné ${money(profit, true)}` : `Perdu ${money(profit)}`);
+  haptic(result === "win" ? "ok" : result === "draw" ? "medium" : "err");
+  toast(result === "win" ? `Gagné ${money(profit, true)}` : result === "draw" ? "Inchangé · mise remboursée" : `Perdu ${money(profit)}`);
   renderAll();
 }
 document.querySelectorAll("#tDir button").forEach((b) => b.onclick = () => { document.querySelectorAll("#tDir button").forEach((x) => x.classList.toggle("on", x === b)); haptic(); });
@@ -548,14 +559,20 @@ function since(p) {
   return 0;
 }
 function summary(list) {
-  const w = list.filter((t) => t.result === "win").length, n = list.length;
+  const n = list.length;
+  const w = list.filter((t) => t.result === "win").length;
+  const d = list.filter((t) => t.result === "draw").length;
+  const l = n - w - d;
   const pnl = list.reduce((s, t) => s + t.profit, 0);
+  const staked = list.reduce((s, t) => s + t.stake, 0);
   let best = 0, worst = 0, cur = 0;
   for (const t of list) {
+    if (t.result === "draw") continue; // une égalité ne casse pas la série
     cur = t.result === "win" ? (cur > 0 ? cur + 1 : 1) : (cur < 0 ? cur - 1 : -1);
     best = Math.max(best, cur); worst = Math.min(worst, cur);
   }
-  return { n, w, l: n - w, pnl, rate: n ? 100 * w / n : null, best, worst: -worst, cur, avg: n ? list.reduce((s, t) => s + t.stake, 0) / n : 0 };
+  return { n, w, l, d, pnl, staked, rate: w + l ? 100 * w / (w + l) : null, roi: staked ? 100 * pnl / staked : null,
+           best, worst: -worst, cur, avg: n ? staked / n : 0 };
 }
 
 function renderCompta() {
@@ -567,7 +584,10 @@ function renderCompta() {
   const p = summary(TRADES.filter((t) => t.t >= since(period)));
   $("cP").textContent = money(p.pnl, true); $("cP").className = p.pnl >= 0 ? "up" : "down";
   $("cRate").textContent = p.rate == null ? "–" : p.rate.toFixed(0) + " %";
-  $("cN").textContent = p.n; $("cW").textContent = p.w; $("cL").textContent = p.l;
+  $("cN").textContent = p.n; $("cW").textContent = p.w; $("cL").textContent = p.l; $("cD").textContent = p.d;
+  $("cStaked").textContent = money(p.staked).replace(" " + S.cur, "");
+  $("cRoi").textContent = p.roi == null ? "–" : (p.roi > 0 ? "+" : "") + p.roi.toFixed(1) + " %";
+  $("cRoi").className = p.roi > 0 ? "up" : p.roi < 0 ? "down" : "";
   $("cStreak").textContent = p.cur ? (p.cur > 0 ? "+" + p.cur : p.cur) : "–"; $("cStreak").className = p.cur > 0 ? "up" : p.cur < 0 ? "down" : "";
   $("cBestS").textContent = p.best; $("cWorstS").textContent = p.worst;
   $("cAvg").textContent = money(p.avg).replace(" " + S.cur, "");
@@ -576,7 +596,7 @@ function renderCompta() {
   for (const t of TRADES) (by[t.asset] ||= []).push(t);
   const rows = Object.entries(by).map(([a, l]) => [a, summary(l)]).sort((x, y) => y[1].pnl - x[1].pnl);
   $("cByAsset").innerHTML = rows.length ? rows.map(([a, s]) =>
-    `<div class="trade"><div><b>${a}</b><div class="muted" style="font-size:12px">${s.n} trades · ${s.rate.toFixed(0)} %</div></div>
+    `<div class="trade"><div><b>${a}</b><div class="muted" style="font-size:12px">${s.n} trades · ${s.rate == null ? "–" : s.rate.toFixed(0) + " %"}</div></div>
      <div class="amt ${s.pnl >= 0 ? "up" : "down"}">${money(s.pnl, true)}</div></div>`).join("") : "Aucun trade pour l'instant.";
 
   $("cList").innerHTML = TRADES.length ? TRADES.slice().reverse().slice(0, 100).map((t) => {
@@ -584,7 +604,7 @@ function renderCompta() {
     return `<div class="trade">
       <div class="d ${up ? "up" : "down"}">${up ? "▲" : "▼"}</div>
       <div><b>${t.asset}</b><div class="muted" style="font-size:12px">${d.toLocaleDateString("fr-FR")} ${d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })} · ${t.source}</div></div>
-      <div class="amt ${t.result === "win" ? "up" : "down"}">${money(t.profit, true)}<small>mise ${money(t.stake)}</small></div>
+      <div class="amt ${t.result === "win" ? "up" : t.result === "draw" ? "muted" : "down"}">${money(t.profit, true)}<small>mise ${money(t.stake)}</small></div>
       <button class="del" data-del="${t.id}">×</button></div>`;
   }).join("") : '<p class="note">Aucun trade enregistré.</p>';
   $("cList").querySelectorAll("[data-del]").forEach((b) => b.onclick = () => {
@@ -598,7 +618,7 @@ $("cExport").onclick = () => {
   const lines = ["date;heure;actif;direction;mise;paiement %;resultat;gain;source"].concat(TRADES.map((t) => {
     const d = new Date(t.t);
     return [d.toLocaleDateString("fr-FR"), d.toLocaleTimeString("fr-FR"), t.asset, t.dir, String(t.stake).replace(".", ","), t.payout,
-      t.result === "win" ? "gagné" : "perdu", t.profit.toFixed(2).replace(".", ","), t.source].join(";");
+      t.result === "win" ? "gagné" : t.result === "draw" ? "inchangé" : "perdu", t.profit.toFixed(2).replace(".", ","), t.source].join(";");
   }));
   const csv = "\ufeff" + lines.join("\n");
   const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
