@@ -322,7 +322,8 @@ nav .mid span{position:absolute;bottom:-20px;color:var(--gold1)}
   <button class="btn ghost" id="stResetSig">Effacer les statistiques des signaux</button>
   <div style="height:12px"></div>
   <button class="btn ghost" id="stResetAll" style="color:var(--down)">Effacer toute la comptabilité</button>
-  <p class="note" style="margin-top:14px">Les données sont gardées sur ton téléphone. Exporte régulièrement ta comptabilité en CSV pour ne rien perdre.</p>
+  <p class="note" style="margin-top:14px" id="syncInfo"></p>
+  <p class="note">Tes trades, tes statistiques et tes réglages sont enregistrés dans ton compte Telegram : tu retrouves les mêmes sur ton téléphone et sur ton PC. L'export CSV reste utile comme sauvegarde.</p>
 </section>
 
 <!-- ================= NAVIGATION ================= -->
@@ -368,9 +369,97 @@ const load = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); re
 const save = (k, v) => localStorage.setItem(k, JSON.stringify(v));
 function toast(msg) { const t = $("toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove("show"), 2200); }
 
-const S = Object.assign({ capital: 100, cur: "€", payout: 92, stake: 1, key: "", asset: "BTC/USD", dur: 5 }, load("pb_settings", {}));
+const S = Object.assign({ capital: 100, cur: "€", payout: 92, stake: 1, asset: "BTC/USD", dur: 5, updated: 0 }, load("pb_settings", {}));
 let TRADES = load("pb_trades", []);
 let SIGS = load("pb_signals", []);
+let META = Object.assign({ tradesReset: 0, sigsReset: 0, deleted: [] }, load("pb_meta", {}));
+TRADES.forEach((t) => t.id = String(t.id));
+
+// =====================================================================
+//  Synchronisation entre appareils (stockage cloud de Telegram)
+//  Chaque utilisateur Telegram a son propre espace, partagé entre
+//  son téléphone, son PC, etc. Limite : 4096 caractères par clé.
+// =====================================================================
+const CS = tg && tg.CloudStorage && tg.isVersionAtLeast && tg.isVersionAtLeast("6.9") ? tg.CloudStorage : null;
+const SYNC_FIELDS = ["capital", "cur", "payout", "stake"];
+const csCall = (fn, ...args) => new Promise((res, rej) => CS[fn](...args, (err, val) => err ? rej(new Error(err)) : res(val)));
+let syncState = CS ? "…" : "off", pushTimer = null;
+
+function saveSettings(local) { if (!local) S.updated = Date.now(); save("pb_settings", S); if (!local) schedulePush(); }
+function saveTrades() { save("pb_trades", TRADES); schedulePush(); }
+function saveSigs() { save("pb_signals", SIGS); schedulePush(); }
+function saveMeta() { save("pb_meta", META); }
+
+// Encodage compact pour tenir dans 4096 caractères par clé
+const encT = (t) => [t.id, t.t, t.asset, t.dir === "HAUSSE" ? 1 : 0, t.stake, t.payout, t.result[0], t.source === "signal" ? 1 : 0];
+const decT = (a) => { const result = a[6] === "w" ? "win" : a[6] === "d" ? "draw" : "loss";
+  return { id: String(a[0]), t: a[1], asset: a[2], dir: a[3] ? "HAUSSE" : "BAISSE", stake: a[4], payout: a[5], result,
+           profit: result === "win" ? a[4] * a[5] / 100 : result === "draw" ? 0 : -a[4], source: a[7] ? "signal" : "manuel" }; };
+const encS = (x) => [x.t, x.asset, x.dir === "HAUSSE" ? 1 : 0, x.res[0], x.entry, x.exit];
+const decS = (a) => ({ t: a[0], asset: a[1], dir: a[2] ? "HAUSSE" : "BAISSE", res: a[3] === "G" ? "GAGNÉ" : a[3] === "P" ? "PERDU" : "ÉGALITÉ", entry: a[4], exit: a[5] });
+function chunk(items, max = 4000) {
+  const out = []; let cur = [];
+  for (const it of items) { const next = cur.concat([it]); if (JSON.stringify(next).length > max && cur.length) { out.push(JSON.stringify(cur)); cur = [it]; } else cur = next; }
+  if (cur.length) out.push(JSON.stringify(cur));
+  return out;
+}
+
+function mergeAll(remote) {
+  META.tradesReset = Math.max(META.tradesReset, remote.meta.tradesReset || 0);
+  META.sigsReset = Math.max(META.sigsReset, remote.meta.sigsReset || 0);
+  META.deleted = [...new Set([...META.deleted, ...(remote.meta.deleted || [])])].slice(-300);
+  const del = new Set(META.deleted), byId = new Map();
+  for (const t of [...TRADES, ...remote.trades]) if (!del.has(t.id) && t.t > META.tradesReset) byId.set(t.id, t);
+  TRADES = [...byId.values()].sort((a, b) => a.t - b.t);
+  const sk = new Map();
+  for (const x of [...SIGS, ...remote.sigs]) if (x.t > META.sigsReset) sk.set(x.t + x.asset, x);
+  SIGS = [...sk.values()].sort((a, b) => a.t - b.t).slice(-600);
+  if (remote.settings && (remote.settings.updated || 0) > S.updated) { for (const f of SYNC_FIELDS) if (f in remote.settings) S[f] = remote.settings[f]; S.updated = remote.settings.updated; }
+  save("pb_trades", TRADES); save("pb_signals", SIGS); saveMeta(); save("pb_settings", S);
+}
+
+// Une seule synchro à la fois : lire le cloud, fusionner, réafficher, réécrire.
+let syncChain = Promise.resolve();
+function syncPull() { if (!CS) return; syncChain = syncChain.then(syncOnce, syncOnce); return syncChain; }
+function schedulePush() { if (!CS) return; clearTimeout(pushTimer); pushTimer = setTimeout(syncPull, 800); }
+async function syncOnce() {
+  try {
+    // 1) Lire ce qui est dans le cloud
+    const keys = await csCall("getKeys");
+    const want = keys.filter((k) => /^(t|g)\d+$/.test(k) || k === "set" || k === "meta");
+    const vals = want.length ? await csCall("getItems", want) : {};
+    const remote = { trades: [], sigs: [], settings: null, meta: {} };
+    for (const k of want) {
+      const v = vals[k]; if (!v) continue;
+      const j = JSON.parse(v);
+      if (k[0] === "t") remote.trades.push(...j.map(decT));
+      else if (k[0] === "g") remote.sigs.push(...j.map(decS));
+      else if (k === "set") remote.settings = j;
+      else if (k === "meta") remote.meta = j;
+    }
+    // 2) Fusionner avec cet appareil (rien n'est perdu d'un côté ou de l'autre)
+    mergeAll(remote);
+    fillSettings(); renderAll();
+    // 3) Réécrire la version fusionnée
+    const tChunks = chunk(TRADES.map(encT)), gChunks = chunk(SIGS.slice(-600).map(encS));
+    const set = { updated: S.updated }; for (const f of SYNC_FIELDS) set[f] = S[f];
+    const writes = [["set", JSON.stringify(set)], ["meta", JSON.stringify(META)]];
+    tChunks.forEach((c, i) => writes.push(["t" + i, c]));
+    gChunks.forEach((c, i) => writes.push(["g" + i, c]));
+    for (const [k, v] of writes) await csCall("setItem", k, v);
+    const extra = keys.filter((k) => (/^t\d+$/.test(k) && +k.slice(1) >= tChunks.length) || (/^g\d+$/.test(k) && +k.slice(1) >= gChunks.length));
+    if (extra.length) await csCall("removeItems", extra);
+    syncState = "ok";
+  } catch (e) { syncState = "err"; console.warn("sync", e); }
+  renderSync();
+}
+function renderSync() {
+  const el = document.getElementById("syncInfo"); if (!el) return;
+  el.innerHTML = syncState === "ok" ? '<span class="up">● Synchronisé</span> entre tous tes appareils Telegram'
+    : syncState === "err" ? '<span class="down">● Synchronisation impossible</span> pour le moment : les données restent sur cet appareil'
+    : syncState === "off" ? '<span class="muted">● Synchronisation indisponible</span> : mets Telegram à jour, ou ouvre l\'application depuis Telegram'
+    : '<span class="muted">● Synchronisation…</span>';
+}
 const money = (v, sign) => (sign && v > 0 ? "+" : "") + (Math.round(v * 100) / 100).toLocaleString("fr-FR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " " + S.cur;
 const fmtPrice = (p) => p >= 1000 ? p.toLocaleString("fr-FR", { maximumFractionDigits: 2 }) : p >= 1 ? p.toFixed(4) : p.toPrecision(4);
 
@@ -458,12 +547,12 @@ fillAssetSelect($("sAsset"), false);
 fillAssetSelect($("tAsset"), true);
 
 function setAsset(name) {
-  S.asset = name; save("pb_settings", S);
+  S.asset = name; saveSettings(true);
   $("sAsset").value = name;
   const a = ASSETS[name], durs = DURATIONS[a.src];
   if (!durs.includes(S.dur)) S.dur = durs[0];
   $("sDur").innerHTML = durs.map((d) => `<button data-d="${d}" class="${d === S.dur ? "on" : ""}">${fmtDur(d)}</button>`).join("");
-  $("sDur").querySelectorAll("button").forEach((b) => b.onclick = () => { S.dur = +b.dataset.d; save("pb_settings", S); setAsset(S.asset); haptic(); });
+  $("sDur").querySelectorAll("button").forEach((b) => b.onclick = () => { S.dur = +b.dataset.d; saveSettings(true); setAsset(S.asset); haptic(); });
   $("sigSub").textContent = a.label;
   previewChart();
 }
@@ -515,7 +604,7 @@ $("sGo").onclick = async () => {
     haptic(res === "GAGNÉ" ? "ok" : "err");
     const hint = res === "GAGNÉ" ? "win" : res === "PERDU" ? "loss" : "draw";
     document.querySelectorAll("[data-log]").forEach((x) => x.classList.toggle("hint", x.dataset.log === hint));
-    SIGS.push({ t: Date.now(), asset: a.name, dir: s.dir, entry, exit, res }); SIGS = SIGS.slice(-1000); save("pb_signals", SIGS);
+    SIGS.push({ t: Date.now(), asset: a.name, dir: s.dir, entry, exit, res }); SIGS = SIGS.slice(-600); saveSigs();
   } catch (e) {
     $("sigDir").textContent = "ERREUR"; $("sigArrow").textContent = "!"; $("sigSub").textContent = e.message;
   } finally {
@@ -536,9 +625,9 @@ document.querySelectorAll("[data-log]").forEach((b) => b.onclick = () => {
 function addTrade(asset, dir, stake, payout, result, source) {
   if (!(stake > 0)) { toast("Indique une mise"); return; }
   const profit = result === "win" ? stake * payout / 100 : result === "draw" ? 0 : -stake;
-  TRADES.push({ id: Date.now() + Math.random(), t: Date.now(), asset, dir, stake, payout, result, profit, source });
-  save("pb_trades", TRADES);
+  TRADES.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), t: Date.now(), asset, dir, stake, payout, result, profit, source });
   S.stake = stake; save("pb_settings", S);
+  saveTrades();
   haptic(result === "win" ? "ok" : result === "draw" ? "medium" : "err");
   toast(result === "win" ? `Gagné ${money(profit, true)}` : result === "draw" ? "Inchangé · mise remboursée" : `Perdu ${money(profit)}`);
   renderAll();
@@ -609,7 +698,8 @@ function renderCompta() {
   }).join("") : '<p class="note">Aucun trade enregistré.</p>';
   $("cList").querySelectorAll("[data-del]").forEach((b) => b.onclick = () => {
     if (!confirm("Supprimer ce trade ?")) return;
-    TRADES = TRADES.filter((t) => String(t.id) !== b.dataset.del); save("pb_trades", TRADES); renderAll();
+    META.deleted.push(b.dataset.del); META.deleted = META.deleted.slice(-300); saveMeta();
+    TRADES = TRADES.filter((t) => t.id !== b.dataset.del); saveTrades(); renderAll();
   });
 }
 
@@ -671,10 +761,10 @@ function fillSettings() {
 $("stSave").onclick = () => {
   S.capital = +$("stCap").value || 0; S.cur = $("stCur").value; S.payout = Math.min(100, Math.max(1, +$("stPay").value || 92));
   S.stake = +$("stStake").value || 1;
-  save("pb_settings", S); fillSettings(); setAsset(S.asset); renderAll(); toast("Réglages enregistrés"); haptic("ok");
+  saveSettings(); fillSettings(); setAsset(S.asset); renderAll(); toast("Réglages enregistrés"); haptic("ok");
 };
-$("stResetSig").onclick = () => { if (confirm("Effacer les statistiques des signaux ?")) { SIGS = []; save("pb_signals", SIGS); renderAll(); toast("Statistiques effacées"); } };
-$("stResetAll").onclick = () => { if (confirm("Effacer TOUS tes trades ? Cette action est définitive.")) { TRADES = []; save("pb_trades", TRADES); renderAll(); toast("Comptabilité effacée"); } };
+$("stResetSig").onclick = () => { if (confirm("Effacer les statistiques des signaux ?")) { SIGS = []; META.sigsReset = Date.now(); saveMeta(); saveSigs(); renderAll(); toast("Statistiques effacées"); } };
+$("stResetAll").onclick = () => { if (confirm("Effacer TOUS tes trades ? Cette action est définitive.")) { TRADES = []; META.tradesReset = Date.now(); saveMeta(); saveTrades(); renderAll(); toast("Comptabilité effacée"); } };
 
 // =====================================================================
 //  Affichage global
@@ -698,7 +788,9 @@ function renderAll() {
 
 fillSettings();
 setAsset(ASSETS[S.asset] && ASSETS[S.asset].src !== "otc" ? S.asset : "BTC/USD");
-renderAll();
+renderAll(); renderSync();
+syncPull();
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") syncPull(); });
 window.addEventListener("resize", renderAll);
 </script>
 </body>
